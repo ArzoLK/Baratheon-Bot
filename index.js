@@ -1,4 +1,3 @@
-
 const {
   Client,
   GatewayIntentBits,
@@ -7,7 +6,9 @@ const {
   REST,
   Routes,
   PermissionFlagsBits,
-  MessageFlags
+  MessageFlags,
+  AuditLogEvent,
+  ChannelType
 } = require('discord.js');
 
 const express = require('express');
@@ -23,6 +24,13 @@ const STAFF_ROLE_IDS = (process.env.STAFF_ROLE_IDS || '')
   .split(',')
   .map(x => x.trim())
   .filter(Boolean);
+
+const CHANNEL_GUARD_ROLE_IDS = [
+  '1459160939340370082',
+  '1459160941282197617',
+  '1565979478180761692',
+  '1526662678427336826'
+];
 
 const TIKTOK_HANDLES = ['baratheonmc_', 'shahemsettin', 'arzolkk'];
 const YOUTUBE_HANDLE = 'ArzoLX';
@@ -133,6 +141,58 @@ function isStaff(member) {
       member.roles.cache.some(role => STAFF_ROLE_IDS.includes(role.id))
     )
   );
+}
+
+// KANAL KORUMA YARDIMCILARI
+const recentGuardActions = new Set();
+
+function markGuardAction(key, ttlMs = 6000) {
+  recentGuardActions.add(key);
+  setTimeout(() => recentGuardActions.delete(key), ttlMs);
+}
+
+function hasChannelGuardRole(member) {
+  if (!member) return false;
+  if (member.id === member.guild.ownerId) return true;
+  return member.roles.cache.some(role => CHANNEL_GUARD_ROLE_IDS.includes(role.id));
+}
+
+function serializeOverwrites(channel) {
+  if (!channel.permissionOverwrites?.cache) return [];
+
+  return channel.permissionOverwrites.cache.map(ow => ({
+    id: ow.id,
+    type: ow.type,
+    allow: ow.allow.bitfield.toString(),
+    deny: ow.deny.bitfield.toString()
+  }));
+}
+
+async function resolveActor(guild, auditType, targetId) {
+  try {
+    const logs = await guild.fetchAuditLogs({
+      type: auditType,
+      limit: 5
+    });
+
+    const now = Date.now();
+    const entry = logs.entries.find(e => {
+      const sameTarget = !targetId || e.target?.id === targetId;
+      const recent = (now - e.createdTimestamp) < 10000;
+      return sameTarget && recent && e.executor;
+    });
+
+    if (!entry?.executor) return null;
+
+    const member = await guild.members.fetch(entry.executor.id).catch(() => null);
+    return {
+      user: entry.executor,
+      member
+    };
+  } catch (err) {
+    console.error('Denetim kaydı okunamadı:', err.message);
+    return null;
+  }
 }
 
 function record(data, action, reason, actor) {
@@ -724,6 +784,236 @@ async function onBotReady(readyClient) {
 }
 
 client.once('ready', onBotReady);
+
+// KANAL OLUŞTURMA KORUMASI
+client.on('channelCreate', async channel => {
+  if (!channel.guild) return;
+
+  const key = `create:${channel.id}`;
+  if (recentGuardActions.has(key)) return;
+
+  const actorInfo = await resolveActor(
+    channel.guild,
+    AuditLogEvent.ChannelCreate,
+    channel.id
+  );
+
+  if (actorInfo?.user?.id === client.user.id) return;
+  if (actorInfo?.member && hasChannelGuardRole(actorInfo.member)) return;
+
+  try {
+    markGuardAction(`delete:${channel.id}`);
+    await channel.delete('İzinsiz kanal oluşturma koruması');
+
+    await sendLog(
+      channel.guild,
+      '🛡️ KANAL KORUMASI: İZİNSİZ KANAL SİLİNDİ',
+      [
+        {
+          name: 'Kanal',
+          value: `#${channel.name} (${channel.id})`,
+          inline: true
+        },
+        {
+          name: 'İşlemi Yapan',
+          value: actorInfo?.user ? `<@${actorInfo.user.id}>` : 'Bilinmiyor',
+          inline: true
+        }
+      ]
+    );
+  } catch (err) {
+    console.error('İzinsiz kanal silinemedi:', err.message);
+  }
+});
+
+// KANAL SİLME KORUMASI
+client.on('channelDelete', async channel => {
+  if (!channel.guild) return;
+
+  const key = `delete:${channel.id}`;
+  if (recentGuardActions.has(key)) return;
+
+  const actorInfo = await resolveActor(
+    channel.guild,
+    AuditLogEvent.ChannelDelete,
+    channel.id
+  );
+
+  if (actorInfo?.user?.id === client.user.id) return;
+  if (actorInfo?.member && hasChannelGuardRole(actorInfo.member)) return;
+
+  try {
+    const overwrites = serializeOverwrites(channel).map(ow => ({
+      id: ow.id,
+      type: ow.type,
+      allow: BigInt(ow.allow),
+      deny: BigInt(ow.deny)
+    }));
+
+    const createOptions = {
+      name: channel.name,
+      type: channel.type,
+      parent: channel.parentId || null,
+      position: channel.position,
+      permissionOverwrites: overwrites,
+      reason: 'İzinsiz kanal silme koruması - kanal geri yüklendi'
+    };
+
+    if ('topic' in channel && channel.topic) {
+      createOptions.topic = channel.topic;
+    }
+
+    if ('nsfw' in channel) {
+      createOptions.nsfw = channel.nsfw;
+    }
+
+    if ('rateLimitPerUser' in channel) {
+      createOptions.rateLimitPerUser = channel.rateLimitPerUser;
+    }
+
+    if (channel.type === ChannelType.GuildVoice || channel.type === ChannelType.GuildStageVoice) {
+      if ('bitrate' in channel) createOptions.bitrate = channel.bitrate;
+      if ('userLimit' in channel) createOptions.userLimit = channel.userLimit;
+    }
+
+    const restored = await channel.guild.channels.create(createOptions);
+    markGuardAction(`create:${restored.id}`);
+
+    await sendLog(
+      channel.guild,
+      '🛡️ KANAL KORUMASI: SİLİNEN KANAL GERİ YÜKLENDİ',
+      [
+        {
+          name: 'Eski Kanal',
+          value: `#${channel.name}`,
+          inline: true
+        },
+        {
+          name: 'Yeni Kanal',
+          value: `<#${restored.id}>`,
+          inline: true
+        },
+        {
+          name: 'Silen Kişi',
+          value: actorInfo?.user ? `<@${actorInfo.user.id}>` : 'Bilinmiyor',
+          inline: true
+        }
+      ]
+    );
+  } catch (err) {
+    console.error('Silinen kanal geri yüklenemedi:', err.message);
+  }
+});
+
+// KANAL DÜZENLEME VE İZİN DEĞİŞTİRME KORUMASI
+client.on('channelUpdate', async (oldChannel, newChannel) => {
+  if (!newChannel.guild) return;
+
+  const key = `update:${newChannel.id}`;
+  if (recentGuardActions.has(key)) return;
+
+  const actorInfo = await resolveActor(
+    newChannel.guild,
+    AuditLogEvent.ChannelUpdate,
+    newChannel.id
+  ) || await resolveActor(
+    newChannel.guild,
+    AuditLogEvent.ChannelOverwriteUpdate,
+    newChannel.id
+  ) || await resolveActor(
+    newChannel.guild,
+    AuditLogEvent.ChannelOverwriteCreate,
+    newChannel.id
+  ) || await resolveActor(
+    newChannel.guild,
+    AuditLogEvent.ChannelOverwriteDelete,
+    newChannel.id
+  );
+
+  if (actorInfo?.user?.id === client.user.id) return;
+  if (actorInfo?.member && hasChannelGuardRole(actorInfo.member)) return;
+
+  const oldOverwrites = JSON.stringify(serializeOverwrites(oldChannel));
+  const newOverwrites = JSON.stringify(serializeOverwrites(newChannel));
+
+  const permsChanged = oldOverwrites !== newOverwrites;
+  const propsChanged =
+    oldChannel.name !== newChannel.name ||
+    oldChannel.parentId !== newChannel.parentId ||
+    ('topic' in oldChannel && 'topic' in newChannel && oldChannel.topic !== newChannel.topic) ||
+    ('nsfw' in oldChannel && 'nsfw' in newChannel && oldChannel.nsfw !== newChannel.nsfw) ||
+    ('rateLimitPerUser' in oldChannel && 'rateLimitPerUser' in newChannel && oldChannel.rateLimitPerUser !== newChannel.rateLimitPerUser) ||
+    ('bitrate' in oldChannel && 'bitrate' in newChannel && oldChannel.bitrate !== newChannel.bitrate) ||
+    ('userLimit' in oldChannel && 'userLimit' in newChannel && oldChannel.userLimit !== newChannel.userLimit);
+
+  if (!permsChanged && !propsChanged) return;
+
+  try {
+    markGuardAction(key);
+
+    const editPayload = {
+      name: oldChannel.name,
+      parent: oldChannel.parentId || null,
+      reason: 'İzinsiz kanal/izin değişikliği geri alındı'
+    };
+
+    if ('topic' in oldChannel) {
+      editPayload.topic = oldChannel.topic || null;
+    }
+
+    if ('nsfw' in oldChannel) {
+      editPayload.nsfw = oldChannel.nsfw;
+    }
+
+    if ('rateLimitPerUser' in oldChannel) {
+      editPayload.rateLimitPerUser = oldChannel.rateLimitPerUser;
+    }
+
+    if (oldChannel.type === ChannelType.GuildVoice || oldChannel.type === ChannelType.GuildStageVoice) {
+      if ('bitrate' in oldChannel) editPayload.bitrate = oldChannel.bitrate;
+      if ('userLimit' in oldChannel) editPayload.userLimit = oldChannel.userLimit;
+    }
+
+    if (permsChanged) {
+      editPayload.permissionOverwrites = serializeOverwrites(oldChannel).map(ow => ({
+        id: ow.id,
+        type: ow.type,
+        allow: BigInt(ow.allow),
+        deny: BigInt(ow.deny)
+      }));
+    }
+
+    await newChannel.edit(editPayload);
+
+    const changes = [];
+    if (propsChanged) changes.push('Kanal ayarları/adı');
+    if (permsChanged) changes.push('Kanal izinleri');
+
+    await sendLog(
+      newChannel.guild,
+      '🛡️ KANAL KORUMASI: İZİNSİZ DEĞİŞİKLİK GERİ ALINDI',
+      [
+        {
+          name: 'Kanal',
+          value: `<#${newChannel.id}>`,
+          inline: true
+        },
+        {
+          name: 'Müdahale',
+          value: changes.join(' + '),
+          inline: true
+        },
+        {
+          name: 'İşlemi Yapan',
+          value: actorInfo?.user ? `<@${actorInfo.user.id}>` : 'Bilinmiyor',
+          inline: true
+        }
+      ]
+    );
+  } catch (err) {
+    console.error('Kanal değişikliği geri alınamadı:', err.message);
+  }
+});
 
 // BRTH KOMUTU
 client.on('messageCreate', async message => {
