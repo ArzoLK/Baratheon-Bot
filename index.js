@@ -195,6 +195,34 @@ async function resolveActor(guild, auditType, targetId) {
   }
 }
 
+async function kickUnauthorizedActor(guild, actorInfo, reason) {
+  if (!actorInfo?.user || actorInfo.user.id === client.user.id) {
+    return 'İşlemi yapan tespit edilemedi veya bot';
+  }
+
+  if (actorInfo.user.id === guild.ownerId) {
+    return 'Sunucu sahibi kicklenemez';
+  }
+
+  const member = actorInfo.member || await guild.members.fetch(actorInfo.user.id).catch(() => null);
+
+  if (!member) {
+    return `<@${actorInfo.user.id}> (Sunucuda bulunamadı)`;
+  }
+
+  if (!member.kickable) {
+    return `<@${actorInfo.user.id}> (Kicklenemedi - rol sırası veya yetki yetersiz)`;
+  }
+
+  try {
+    await member.kick(reason);
+    return `<@${actorInfo.user.id}> (Kicklendi)`;
+  } catch (err) {
+    console.error('Yetkisiz kullanıcı kicklenemedi:', err.message);
+    return `<@${actorInfo.user.id}> (Kick hatası)`;
+  }
+}
+
 function record(data, action, reason, actor) {
   data.history.unshift({
     action,
@@ -805,6 +833,12 @@ client.on('channelCreate', async channel => {
     markGuardAction(`delete:${channel.id}`);
     await channel.delete('İzinsiz kanal oluşturma koruması');
 
+    const actorStatus = await kickUnauthorizedActor(
+      channel.guild,
+      actorInfo,
+      'İzinsiz kanal oluşturma girişimi'
+    );
+
     await sendLog(
       channel.guild,
       '🛡️ KANAL KORUMASI: İZİNSİZ KANAL SİLİNDİ',
@@ -816,7 +850,7 @@ client.on('channelCreate', async channel => {
         },
         {
           name: 'İşlemi Yapan',
-          value: actorInfo?.user ? `<@${actorInfo.user.id}>` : 'Bilinmiyor',
+          value: actorStatus,
           inline: true
         }
       ]
@@ -879,6 +913,12 @@ client.on('channelDelete', async channel => {
     const restored = await channel.guild.channels.create(createOptions);
     markGuardAction(`create:${restored.id}`);
 
+    const actorStatus = await kickUnauthorizedActor(
+      channel.guild,
+      actorInfo,
+      'İzinsiz kanal silme girişimi'
+    );
+
     await sendLog(
       channel.guild,
       '🛡️ KANAL KORUMASI: SİLİNEN KANAL GERİ YÜKLENDİ',
@@ -895,7 +935,7 @@ client.on('channelDelete', async channel => {
         },
         {
           name: 'Silen Kişi',
-          value: actorInfo?.user ? `<@${actorInfo.user.id}>` : 'Bilinmiyor',
+          value: actorStatus,
           inline: true
         }
       ]
@@ -985,6 +1025,12 @@ client.on('channelUpdate', async (oldChannel, newChannel) => {
 
     await newChannel.edit(editPayload);
 
+    const actorStatus = await kickUnauthorizedActor(
+      newChannel.guild,
+      actorInfo,
+      'İzinsiz kanal veya kanal izni değiştirme girişimi'
+    );
+
     const changes = [];
     if (propsChanged) changes.push('Kanal ayarları/adı');
     if (permsChanged) changes.push('Kanal izinleri');
@@ -1005,7 +1051,7 @@ client.on('channelUpdate', async (oldChannel, newChannel) => {
         },
         {
           name: 'İşlemi Yapan',
-          value: actorInfo?.user ? `<@${actorInfo.user.id}>` : 'Bilinmiyor',
+          value: actorStatus,
           inline: true
         }
       ]
