@@ -742,6 +742,13 @@ const commands = [
         .setDescription('Kanal veya profil adi')
         .setRequired(false)
     )
+  ,new SlashCommandBuilder().setName('toplanti-planla').setDescription('Canlı toplantı yoklaması planlar.')
+    .addStringOption(o => o.setName('saat').setDescription('Türkiye saati, örnek 20:00').setRequired(true))
+    .addRoleOption(o => o.setName('ekip').setDescription('Yoklamaya dahil ekip rolü').setRequired(true))
+    .addChannelOption(o => o.setName('ses').setDescription('Toplantı ses kanalı').addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildStageVoice).setRequired(true))
+    .addChannelOption(o => o.setName('rapor').setDescription('Yoklama yazı kanalı').addChannelTypes(ChannelType.GuildText).setRequired(true))
+    .addStringOption(o => o.setName('tarih').setDescription('YYYY-AA-GG; boşsa bugün')),
+  new SlashCommandBuilder().setName('toplanti-bitir').setDescription('Yoklamayı bitirir.')
 ].map(c => c.toJSON());
 
 // DISCORD CLIENT
@@ -749,6 +756,7 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent
   ]
@@ -811,6 +819,108 @@ async function onBotReady(readyClient) {
   }
 }
 
+// TOPLANTI YOKLAMA SISTEMI
+const meetingBusy = new Set();
+if (!db._meetings) db._meetings = {};
+
+function meetingTime(date, time) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return NaN;
+  const ts = Date.parse(`${date}T${time}:00+03:00`);
+  if (!Number.isFinite(ts) || new Date(ts + 10800000).toISOString().slice(0, 16) !== `${date}T${time}`) return NaN;
+  return ts;
+}
+
+async function updateMeeting(guild, m, finish = false) {
+  const voice = await guild.channels.fetch(m.voiceId);
+  const report = await guild.channels.fetch(m.reportId);
+  if (!voice?.isVoiceBased() || !report?.isTextBased()) throw new Error('Toplanti kanallari bulunamadi.');
+  if (Date.now() >= m.start && !m.roster) {
+    const members = await guild.members.fetch();
+    if (!guild.roles.cache.has(m.roleId)) throw new Error('Ekip rolu bulunamadi.');
+    m.roster = [...members.values()].filter(x => !x.user.bot && x.roles.cache.has(m.roleId)).map(x => x.id);
+    m.seen = [];
+  }
+  const active = !!m.roster;
+  const present = active ? m.roster.filter(id => guild.voiceStates.cache.get(id)?.channelId === voice.id) : [];
+  if (active) m.seen = [...new Set([...m.seen, ...present])];
+  const absent = active ? m.roster.filter(id => !present.includes(id)) : [];
+  const never = active ? m.roster.filter(id => !m.seen.includes(id)) : [];
+  const lines = ids => ids.map(id => `<@${id}>`).join('\n') || 'Kimse yok.';
+  const preview = ids => ids.length > 35 ? lines(ids.slice(0, 35)) + `\n… ve ${ids.length - 35} kişi (tam liste ekte)` : lines(ids);
+  const embed = new EmbedBuilder().setTitle('👑 BARATHEON | Toplantı Yoklaması')
+    .setColor(finish ? 0x808080 : active ? 0xF1C40F : 0x5865F2)
+    .setDescription(`**Durum:** ${finish ? 'Sona erdi' : active ? 'Canlı yoklama' : 'Başlangıç bekleniyor'}\n**Başlangıç:** <t:${Math.floor(m.start / 1000)}:F>\n**Ses kanalı:** <#${m.voiceId}>\n**Ekip:** <@&${m.roleId}>`)
+    .setTimestamp().setFooter({text: finish ? 'Son yoklama' : '10 saniyede bir güncellenir'});
+  if (active) embed.addFields(
+    {name:'Toplam ekip', value:String(m.roster.length), inline:true},
+    {name:'🟢 Seste', value:String(present.length), inline:true},
+    {name:'🔴 Seste değil', value:String(absent.length), inline:true},
+    {name:'🔴 Şu an seste olmayanlar', value:preview(absent)},
+    {name:'⚪ Henüz hiç görülmeyenler', value:preview(never)});
+  const payload = {embeds:[embed], allowedMentions:{parse:[]}, attachments:[], files:[]};
+  if (absent.length > 35 || never.length > 35) {
+    const full = ids => ids.map(id => `${guild.members.cache.get(id)?.displayName || id} (${id})`).join('\n');
+    payload.files.push({attachment:Buffer.from(`Seste olmayanlar:\n${full(absent)}\n\nHic gorulmeyenler:\n${full(never)}`), name:'yoklama.txt'});
+  }
+  saveDB();
+  let message;
+  if (m.messageId) {
+    try { message = await report.messages.fetch(m.messageId); }
+    catch (err) { if (err.code !== 10008) throw err; }
+  }
+  if (message) await message.edit(payload);
+  else { message = await report.send(payload); m.messageId = message.id; }
+  saveDB();
+}
+
+async function meetingTick() {
+  for (const [id, m] of Object.entries(db._meetings)) {
+    if (meetingBusy.has(id)) continue;
+    const guild = client.guilds.cache.get(id);
+    if (!guild || !guild.available || !client.isReady()) continue;
+    meetingBusy.add(id);
+    try { await updateMeeting(guild, m); }
+    catch (err) { console.error('Toplantı yoklama hatası:', err.message); }
+    finally { meetingBusy.delete(id); }
+  }
+}
+
+async function meetingCommand(i) {
+  if (!isStaff(i.member)) return i.reply({content:'Bu komut yalnızca yönetim içindir.', flags:MessageFlags.Ephemeral});
+  const id = i.guild.id;
+  if (meetingBusy.has(id)) return i.reply({content:'Yoklama güncelleniyor; birkaç saniye sonra tekrar dene.', flags:MessageFlags.Ephemeral});
+  meetingBusy.add(id);
+  try {
+    await i.deferReply({flags:MessageFlags.Ephemeral});
+    if (i.commandName === 'toplanti-bitir') {
+      const m = db._meetings[id];
+      if (!m) return i.editReply('Planlanmış toplantı yok.');
+      await updateMeeting(i.guild, m, true);
+      delete db._meetings[id]; saveDB();
+      return i.editReply('Toplantı kapatıldı, son yoklama kanalda bırakıldı.');
+    }
+    if (db._meetings[id]) return i.editReply('Önce mevcut toplantıyı /toplanti-bitir ile kapat.');
+    const date = i.options.getString('tarih') || new Date(Date.now()+10800000).toISOString().slice(0,10);
+    const start = meetingTime(date, i.options.getString('saat'));
+    if (!Number.isFinite(start)) return i.editReply('Tarih YYYY-AA-GG, saat SS:DD biçiminde olmalı.');
+    const role = i.options.getRole('ekip');
+    const voice = i.options.getChannel('ses');
+    const report = i.options.getChannel('rapor');
+    if (role.id === id) return i.editReply('@everyone yerine ekip rolünü seç.');
+    const me = i.guild.members.me;
+    if (!voice.permissionsFor(me)?.has(PermissionFlagsBits.ViewChannel) || !report.permissionsFor(me)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles])) return i.editReply('Botun seçilen kanallardaki görüntüleme, mesaj, geçmiş, embed ve dosya izinlerini kontrol et.');
+    const m = {start, roleId:role.id, voiceId:voice.id, reportId:report.id, messageId:null, roster:null, seen:[]};
+    await updateMeeting(i.guild, m);
+    db._meetings[id] = m; saveDB();
+    return i.editReply(`Toplantı ayarlandı. Yoklama <#${report.id}> kanalında; saat <t:${Math.floor(start/1000)}:F>.`);
+  } finally { meetingBusy.delete(id); }
+}
+
+client.on('voiceStateUpdate', (_, state) => {
+  const m = db._meetings[state.guild.id];
+  if (m?.roster?.includes(state.id) && Date.now() >= m.start && state.channelId === m.voiceId && !m.seen.includes(state.id)) { m.seen.push(state.id); saveDB(); }
+});
+client.once('ready', () => { void meetingTick(); setInterval(meetingTick, 10000); });
 client.once('ready', onBotReady);
 
 // KANAL OLUŞTURMA KORUMASI
@@ -1120,6 +1230,7 @@ client.on('interactionCreate', async interaction => {
 
   try {
     const command = interaction.commandName;
+    if (['toplanti-planla', 'toplanti-bitir'].includes(command)) return await meetingCommand(interaction);
 
     if (
       [
