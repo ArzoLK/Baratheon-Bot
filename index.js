@@ -1,5 +1,6 @@
 const {
   Client,
+  Events,
   GatewayIntentBits,
   EmbedBuilder,
   SlashCommandBuilder,
@@ -16,7 +17,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const TOKEN = process.env.TOKEN;
-const GUILD_ID = process.env.GUILD_ID || '';
+const GUILD_ID = (process.env.GUILD_ID || '').trim();
 const LOG_CHANNEL_ID = process.env.LOG_CHANNEL_ID || '';
 const NOTIFICATION_CHANNEL_ID = process.env.NOTIFICATION_CHANNEL_ID || '1573486120866685111';
 
@@ -743,7 +744,7 @@ const commands = [
         .setRequired(false)
     )
   ,new SlashCommandBuilder().setName('toplanti-planla').setDescription('Canlı toplantı yoklaması planlar.')
-    .addStringOption(o => o.setName('saat').setDescription('Türkiye saati, örnek 20:00').setRequired(true))
+    .addStringOption(o => o.setName('saat').setDescription('Türkiye saati, örnek 20:00 veya 20.00').setRequired(true))
     .addRoleOption(o => o.setName('ekip').setDescription('Yoklamaya dahil ekip rolü').setRequired(true))
     .addChannelOption(o => o.setName('ses').setDescription('Toplantı ses kanalı').addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildStageVoice).setRequired(true))
     .addChannelOption(o => o.setName('rapor').setDescription('Yoklama yazı kanalı').addChannelTypes(ChannelType.GuildText).setRequired(true))
@@ -779,11 +780,17 @@ async function onBotReady(readyClient) {
         ),
         { body: commands }
       );
+      await rest.put(Routes.applicationCommands(readyClient.user.id), { body: [] });
+      console.log('Eski global komutlar temizlendi.');
     } else {
       await rest.put(
         Routes.applicationCommands(readyClient.user.id),
         { body: commands }
       );
+      for (const guild of readyClient.guilds.cache.values()) {
+        await rest.put(Routes.applicationGuildCommands(readyClient.user.id, guild.id), { body: [] });
+      }
+      console.log('Eski sunucu komutlari temizlendi.');
     }
 
     console.log(`Slash komutları yüklendi (${commands.length} adet).`);
@@ -824,6 +831,9 @@ const meetingBusy = new Set();
 if (!db._meetings) db._meetings = {};
 
 function meetingTime(date, time) {
+  date = String(date || '').trim();
+  time = String(time || '').trim().replace('.', ':');
+  if (/^\d:[0-5]\d$/.test(time)) time = '0' + time;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return NaN;
   const ts = Date.parse(`${date}T${time}:00+03:00`);
   if (!Number.isFinite(ts) || new Date(ts + 10800000).toISOString().slice(0, 16) !== `${date}T${time}`) return NaN;
@@ -900,9 +910,9 @@ async function meetingCommand(i) {
       return i.editReply('Toplantı kapatıldı, son yoklama kanalda bırakıldı.');
     }
     if (db._meetings[id]) return i.editReply('Önce mevcut toplantıyı /toplanti-bitir ile kapat.');
-    const date = i.options.getString('tarih') || new Date(Date.now()+10800000).toISOString().slice(0,10);
+    const date = i.options.getString('tarih')?.trim() || new Date(Date.now()+10800000).toISOString().slice(0,10);
     const start = meetingTime(date, i.options.getString('saat'));
-    if (!Number.isFinite(start)) return i.editReply('Tarih YYYY-AA-GG, saat SS:DD biçiminde olmalı.');
+    if (!Number.isFinite(start)) return i.editReply('Tarih örneği: 2026-12-06; saat örneği: 20:00 veya 20.00.');
     const role = i.options.getRole('ekip');
     const voice = i.options.getChannel('ses');
     const report = i.options.getChannel('rapor');
@@ -920,8 +930,8 @@ client.on('voiceStateUpdate', (_, state) => {
   const m = db._meetings[state.guild.id];
   if (m?.roster?.includes(state.id) && Date.now() >= m.start && state.channelId === m.voiceId && !m.seen.includes(state.id)) { m.seen.push(state.id); saveDB(); }
 });
-client.once('ready', () => { void meetingTick(); setInterval(meetingTick, 10000); });
-client.once('ready', onBotReady);
+client.once(Events.ClientReady, () => { void meetingTick(); setInterval(meetingTick, 10000); });
+client.once(Events.ClientReady, onBotReady);
 
 // KANAL OLUŞTURMA KORUMASI
 client.on('channelCreate', async channel => {
