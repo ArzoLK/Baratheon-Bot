@@ -310,7 +310,85 @@ test('Oynatıcı hazır görünse bile ses paketi çıkmıyorsa başarı mesajı
   assert.ok(replies.every((r) => !r.content.includes('çalınıyor')));
   assert.equal(m.conn, null);
 });
-test('Sunucuda susturma ve sıfır ses durumunda yanıltıcı çalma mesajı gönderilmez', () => {
+test('/cal bağlantı sırasında gelen susturma kaydıyla kesilmez ve panelden eklenen parça korunur', async (t) => {
+  const { s, interaction, replies, guild } = musicInteraction();
+  const api = voiceMock();
+  const join = api.joinVoiceChannel;
+  api.joinVoiceChannel = (opts) => {
+    assert.equal(opts.selfMute, false);
+    guild.members.me.voice = { channelId: room, sessionId: 'joined', serverMute: true };
+    return join();
+  };
+  const m = new Music(
+    s,
+    () => false,
+    () => {},
+    api,
+    () => ({ stream: new PassThrough(), stop() {} }),
+  );
+  t.after(() => m.stop());
+  const first = m.handle(interaction);
+  m.control(guild, 'add', { query: 'B', voice: room });
+  await first;
+  await turn();
+  assert.match(replies.at(-1).content, /Şimdi çalıyor/);
+  assert.equal(m.state().voice, room);
+  assert.equal(m.queue.length, 1);
+  assert.equal(m.state().error, '');
+  m.control(guild, 'skip', {});
+  await turn();
+  assert.equal(m.current.title, 'B');
+  assert.equal(m.state().status, 'playing');
+});
+test('Ses testi sadece aynı oturumdaki güncel susturma bilgisini sonuçta gösterir', async (t) => {
+  for (const outcome of [
+    'clear',
+    'another-session',
+    'another-channel',
+    'unavailable',
+    'muted',
+    'unmuted-later',
+    'new-session',
+  ]) {
+    const { s, interaction, replies, guild } = musicInteraction('sestest');
+    guild.members.me.voice = { channelId: room, sessionId: 'joined', serverMute: true };
+    const calls = [];
+    guild.client = {
+      rest: {
+        get: async (path) => {
+          calls.push(path);
+          if (outcome === 'unavailable') throw new Error('unavailable');
+          return {
+            user_id: guild.members.me.id,
+            channel_id: outcome === 'another-channel' ? support : room,
+            session_id: outcome === 'another-session' ? 'old' : 'joined',
+            mute: outcome !== 'clear',
+          };
+        },
+      },
+    };
+    const m = new Music(
+      s,
+      () => false,
+      () => {},
+      voiceMock(),
+    );
+    t.after(() => m.stop());
+    await m.handle(interaction);
+    await turn();
+    assert.equal(m.state().status, 'playing');
+    assert.deepEqual(calls.map(decodeURIComponent), ['/guilds/' + sid + '/voice-states/@me']);
+    if (outcome === 'unmuted-later') guild.members.me.voice.serverMute = false;
+    if (outcome === 'new-session') guild.members.me.voice.sessionId = 'second';
+    m.player.emit('idle', { resource: m.resource });
+    await turn();
+    assert.match(replies.at(-1).content, /Ses testi bitti/);
+    assert.equal(replies.at(-1).content.includes('sunucu susturması'), outcome === 'muted', outcome);
+    assert.equal(m.state().error, '');
+    assert.equal(m.state().voice, room);
+  }
+});
+test('Ses düzeyi sıfırken yanıltıcı çalma mesajı gönderilmez', () => {
   const { s, guild, member } = fake();
   const m = new Music(
     s,
@@ -318,9 +396,6 @@ test('Sunucuda susturma ve sıfır ses durumunda yanıltıcı çalma mesajı gö
     () => {},
     voiceMock(),
   );
-  guild.members.me.voice = { serverMute: true };
-  assert.throws(() => m.control(guild, 'add', { query: 'A' }, member), /susturulmuş/);
-  guild.members.me.voice.serverMute = false;
   m.setVolume(0);
   assert.throws(() => m.control(guild, 'test', {}, member), /%0/);
   assert.equal(m.conn, undefined);
@@ -371,6 +446,17 @@ test(
   { timeout: 9000 },
   async (t) => {
     const { s, interaction, replies } = musicInteraction('sestest');
+    interaction.guild.members.me.voice = { channelId: room, serverMute: true, sessionId: 'test' };
+    interaction.guild.client = {
+      rest: {
+        get: async () => ({
+          user_id: interaction.guild.members.me.id,
+          channel_id: room,
+          session_id: 'test',
+          mute: false,
+        }),
+      },
+    };
     const Opus = require('opusscript');
     const codec = new Opus(48000, 2, Opus.Application.AUDIO);
     let heard = 0;
@@ -423,6 +509,8 @@ test(
     assert.ok(stats.packetsPlayed >= 100);
     assert.ok(heard > 70);
     assert.match(replies.at(-1).content, /Ses testi bitti/);
+    assert.ok(replies.at(-1).content.includes(stats.packetsPlayed + ' ses paketi'));
+    assert.doesNotMatch(replies.at(-1).content, /sustur/);
     assert.equal(m.current, null);
   },
 );
