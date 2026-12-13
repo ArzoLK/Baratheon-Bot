@@ -146,7 +146,7 @@ function player(short = false) {
   return `<section class="box player">${head('Müzik çalar', short ? go('music', 'Müziği yönet') : `<span class="badge amber">${icon('voice')} ${esc(nameOf('voice', m.voice))}</span>`)}
   <div class="body"><div class="album">${artwork()}<div class="grow"><span class="eyebrow">${status}</span>
   <h2 class="ellipsis" title="${esc(t?.title)}">${esc(t?.title || 'Sıra boş')}</h2>
-  <p class="ellipsis">${t ? (t.kind === 'soundcloud' ? 'SoundCloud · ' : '') + esc(t.by) + ' ekledi' + (short ? ' · ' + esc(nameOf('voice', m.voice)) : '') : 'Çalmak için bir şarkı ekle.'}</p></div></div>
+  <p class="ellipsis">${t ? (t.kind === 'soundcloud' ? 'SoundCloud · ' : t.kind === 'audius' ? 'Audius · ' : '') + esc(t.by) + ' ekledi' + (short ? ' · ' + esc(nameOf('voice', m.voice)) : '') : 'Çalmak için bir şarkı ekle.'}</p></div></div>
   ${m.error ? `<div class="callout">${esc(m.error)}</div>` : ''}
   <div class="row"><div class="wave ${!t || paused ? 'paused' : ''}">${wave}</div><small>${secs(m.seconds)}</small></div>
   <div class="controls"><div class="row">${btn('m-shuffle', 'Karıştır', 'shuffle')}
@@ -260,6 +260,7 @@ function musicPage() {
         enabled: 'Müzik sistemi',
         everyoneAdd: 'Herkes parça ekleyebilsin',
         youtube: 'YouTube',
+        audius: 'Audius ve yedek arama',
         soundcloud: 'SoundCloud ve yedek arama',
         attachments: 'Discord ses dosyaları',
         announce: 'Çalan parçayı duyur',

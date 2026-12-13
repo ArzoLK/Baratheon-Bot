@@ -13,7 +13,14 @@ const entry = {
   duration: 205,
 };
 const query = 'Kevin MacLeod Carefree';
-function suite({ partial = false, stall = false, youtube = null } = {}) {
+function suite({
+  partial = false,
+  stall = false,
+  youtube = null,
+  catalog,
+  scResults = [entry],
+  auth = false,
+} = {}) {
   const calls = [];
   function spawn(_program, args) {
     const child = Object.assign(new EventEmitter(), {
@@ -38,15 +45,19 @@ function suite({ partial = false, stall = false, youtube = null } = {}) {
       }
       const q = args.at(-1);
       calls.push(q);
-      if (q.startsWith('scsearch6:')) {
-        child.stdout.write(JSON.stringify(entry) + '\n');
+      if (q.startsWith('scsearch12:')) {
+        for (const item of scResults) child.stdout.write(JSON.stringify(item) + '\n');
         finish(0);
       } else if (q === entry.webpage_url) {
         child.stdout.write('soundcloud-audio');
         finish(0);
       } else if (!stall) {
         if (partial) child.stdout.write('youtube-audio');
-        child.stderr.write('HTTP Error 403: Forbidden https://private.example/token');
+        child.stderr.write(
+          auth
+            ? 'Sign in to confirm you’re not a bot'
+            : 'HTTP Error 403: Forbidden https://private.example/token',
+        );
         finish(1);
       }
     });
@@ -56,7 +67,8 @@ function suite({ partial = false, stall = false, youtube = null } = {}) {
     youtube,
     spawn,
     timeout: stall ? 60 : 3000,
-    fetch: async (url) => {
+    fetch: async (url, options) => {
+      if (catalog && url.hostname !== 'www.youtube.com') return catalog(url, options);
       assert.equal(url.hostname, 'www.youtube.com');
       return Response.json({ title: 'Carefree', author_name: 'Kevin MacLeod - Topic' });
     },
@@ -140,13 +152,166 @@ test('Ad aramasında 403 alınırsa yalnızca bir kez SoundCloud kaydına geçil
   const out = await play(query);
   assert.equal(out.result, 'soundcloud-audio');
   assert.equal(out.track.playingVia, 'soundcloud');
-  assert.deepEqual(out.calls, ['ytsearch1:' + query, 'scsearch6:' + query, entry.webpage_url]);
+  assert.deepEqual(out.calls, ['ytsearch1:' + query, 'scsearch12:' + query, entry.webpage_url]);
   assert.deepEqual(out.errors, []);
+});
+const catalogItem = {
+  id: 'Ax89Q',
+  title: 'Carefree',
+  user: { name: 'Kevin MacLeod' },
+  duration: 205,
+  is_streamable: true,
+};
+const enabled = { ...settings, audius: true };
+const streamResponse = (body = 'audius-audio') =>
+  new Response(body, { headers: { 'content-type': 'audio/mpeg' } });
+test('YouTube oturum doğrulaması isterse Audius’tan tam kayıt açılır, sonraki arama beklemez', async () => {
+  const requests = [];
+  const { decode, calls } = suite({
+    auth: true,
+    catalog: async (url, opts) => {
+      requests.push(url.pathname);
+      if (url.pathname.endsWith('/search')) {
+        assert.equal(url.searchParams.get('query'), query);
+        return Response.json({
+          data: [
+            { ...catalogItem, id: 'fake0', duration: 30 },
+            { ...catalogItem, id: 'fake1', is_stream_gated: true },
+            { ...catalogItem, id: 'fake2', title: 'Carefree Remix' },
+            catalogItem,
+          ],
+        });
+      }
+      assert.equal(opts.redirect, 'manual');
+      return streamResponse();
+    },
+  });
+  for (const q of [query, 'https://youtu.be/abcdefghijk']) {
+    const track = source(q, enabled);
+    let data = '';
+    const a = decode(track, assert.fail, enabled);
+    for await (const chunk of a.stream) data += chunk.toString();
+    a.stop();
+    assert.equal(data, 'audius-audio');
+    assert.equal(track.playingVia, 'audius');
+  }
+  assert.deepEqual(calls, ['ytsearch1:' + query]);
+  assert.deepEqual(requests, [
+    '/v1/tracks/search',
+    '/v1/tracks/Ax89Q/stream',
+    '/v1/tracks/search',
+    '/v1/tracks/Ax89Q/stream',
+  ]);
+});
+test('Audius ilk akış sessiz veya erişilemezse başka tam kaydı dener', async () => {
+  const hosts = [];
+  const result = await play(
+    query,
+    {
+      auth: true,
+      catalog: async (url) => {
+        hosts.push(url.hostname);
+        if (url.pathname.endsWith('/search'))
+          return Response.json({
+            data: ['test0', 'test1', 'test2'].map((id) => ({ ...catalogItem, id })),
+          });
+        if (url.pathname.includes('test0')) return streamResponse(Buffer.alloc(4096));
+        if (url.pathname.includes('test1')) return Response.redirect('http://127.0.0.1/secret');
+        return streamResponse();
+      },
+    },
+    enabled,
+  );
+  assert.deepEqual(hosts, Array(4).fill('api.audius.co'));
+  assert.equal(result.result, 'audius-audio');
+  assert.deepEqual(result.errors, []);
+});
+test('Audius eşleşmezse SoundCloud’da açılamayan ilk kayıt ve kopyası atlanır', async () => {
+  const bad = { ...entry, webpage_url: 'https://soundcloud.com/unknown/bad' };
+  const result = await play(
+    query,
+    { catalog: async () => Response.json({ data: [] }), scResults: [bad, bad, entry] },
+    enabled,
+  );
+  assert.equal(result.result, 'soundcloud-audio');
+  assert.deepEqual(result.calls, [
+    'ytsearch1:' + query,
+    'scsearch12:' + query,
+    bad.webpage_url,
+    entry.webpage_url,
+  ]);
+  assert.deepEqual(result.errors, []);
+});
+test('Tek kaynak olarak Audius seçilince YouTube ve SoundCloud kullanılmaz', async () => {
+  const result = await play(
+    query,
+    {
+      catalog: async (url) =>
+        url.pathname.endsWith('/search') ? Response.json({ data: [catalogItem] }) : streamResponse(),
+    },
+    { ...enabled, youtube: false, soundcloud: false },
+  );
+  assert.equal(result.result, 'audius-audio');
+  assert.deepEqual(result.calls, []);
+  assert.deepEqual(result.errors, []);
 });
 test('Video bağlantısında başlık ve sanatçı adıyla aynı kayıt bulunur', async () => {
   const out = await play('https://youtu.be/abcdefghijk?t=15');
-  assert.equal(out.calls[1], 'scsearch6:' + query);
+  assert.equal(out.calls[1], 'scsearch12:' + query);
   assert.equal(out.result, 'soundcloud-audio');
+});
+test('Aynı başlıkta resmî video önce gelir, istenen sözlü sürüm korunur', async () => {
+  const videos = [
+    { videoId: 'J7MFQAB6R-Q', title: 'Empire of the Sun - We Are The People (Lyrics)' },
+    { videoId: 'hN5X4kGhAtU', title: 'Empire Of The Sun - We Are The People (Official Music Video)' },
+  ];
+  const plugin = new YoutubePlugin({}, async () => ({ videos }));
+  const results = await plugin.search('We are the people', AbortSignal.timeout(1000));
+  assert.match(results[0].input, /hN5X4kGhAtU$/);
+  const lyrics = await plugin.search('We are the people lyrics', AbortSignal.timeout(1000));
+  assert.match(lyrics[0].input, /J7MFQAB6R-Q$/);
+});
+test('We are the people için yanlış sanatçı veya remiks kendiliğinden çalınmaz', async () => {
+  const title = 'Empire Of The Sun - We Are The People';
+  const youtube = new YoutubePlugin(
+    {
+      async getInfo() {
+        throw new Error('Sign in to confirm you’re not a bot');
+      },
+    },
+    async () => ({ videos: [{ videoId: 'hN5X4kGhAtU', title: title + ' (Official Music Video)' }] }),
+  );
+  const { decode, calls } = suite({
+    youtube,
+    scResults: [
+      { ...entry, title: 'We Are The People', uploader: 'Empire Of The Sun', duration: 30 },
+      { ...entry, title: title + ' (Short Version)' },
+    ],
+    catalog: async (url) => {
+      assert.equal(url.searchParams.get('query'), title);
+      return Response.json({
+        data: [
+          { ...catalogItem, title: 'We Are The People', user: { name: 'Another Band' } },
+          { ...catalogItem, title: title + ' (Gaby Bau Rmix)' },
+        ],
+      });
+    },
+  });
+  const track = source('We are the people', enabled);
+  let result;
+  const audio = decode(
+    track,
+    (error, versions) => {
+      result = { error, versions };
+    },
+    enabled,
+  );
+  for await (const data of audio.stream) assert.fail('wrong recording');
+  audio.stop();
+  assert.match(result.error, /Orijinal kayıt açılamadı/);
+  assert.equal(result.versions.length, 1);
+  assert.equal(result.versions[0].input, catalogItem.id);
+  assert.deepEqual(calls, ['scsearch12:' + title]);
 });
 test('Bekleyen YouTube isteği zaman aşımından sonra yedek kaynağa geçer', async () => {
   const out = await play(query, { stall: true });

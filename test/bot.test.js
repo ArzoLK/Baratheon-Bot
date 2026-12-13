@@ -106,7 +106,8 @@ test('Kaynaklar sabit alan adlarıyla sınırlıdır', () => {
   ])
     assert.throws(() => source(q, c));
   assert.equal(source('deneme', { ...c, youtube: false }).input, 'scsearch1:deneme');
-  assert.throws(() => source('deneme', { ...c, youtube: false, soundcloud: false }));
+  assert.equal(source('deneme', { ...c, youtube: false, soundcloud: false }).kind, 'audius');
+  assert.throws(() => source('deneme', { ...c, youtube: false, soundcloud: false, audius: false }));
 });
 test('Sunucu dışı kanal, @everyone, bilinmeyen anahtar ve hatalı sınır reddedilir', () => {
   const { guild, s } = fake();
@@ -387,6 +388,40 @@ test('Ses testi sadece aynı oturumdaki güncel susturma bilgisini sonuçta gös
     assert.equal(m.state().error, '');
     assert.equal(m.state().voice, room);
   }
+});
+test('Alternatif sürüm yalnızca düğmeyle ve kanal izinleri yeniden doğrulandıktan sonra açılır', async (t) => {
+  const { s, interaction, replies, member } = musicInteraction();
+  let fail;
+  const m = new Music(
+    s,
+    () => false,
+    () => {},
+    voiceMock(),
+    (track, onError) => {
+      track.resolvedUrl = 'https://www.youtube.com/watch?v=hN5X4kGhAtU';
+      fail = onError;
+      return { stream: new PassThrough(), stop() {} };
+    },
+  );
+  t.after(() => m.stop());
+  await m.handle(interaction);
+  await turn();
+  fail('Başka sürüm var', [{ kind: 'audius', input: 'Ax89Q', title: 'Alternatif' }]);
+  await turn();
+  assert.equal(m.current, null);
+  const [link, play] = replies.at(-1).components[0].toJSON().components;
+  assert.equal(link.url, 'https://www.youtube.com/watch?v=hN5X4kGhAtU');
+  const pick = () =>
+    m.handle({ ...interaction, commandName: undefined, isButton: () => true, customId: play.custom_id });
+  s.music.audius = false;
+  await assert.rejects(pick(), /kapalı/);
+  s.music.audius = true;
+  member.voice.channelId = support;
+  await assert.rejects(pick(), /ses kanalında/);
+  member.voice.channelId = room;
+  await pick();
+  assert.equal(m.current.kind, 'audius');
+  assert.equal(m.current.title, 'Alternatif');
 });
 test('Ses düzeyi sıfırken yanıltıcı çalma mesajı gönderilmez', () => {
   const { s, guild, member } = fake();
