@@ -1294,7 +1294,9 @@ async function main() {
       const command = interaction.commandName;
       if (!panel) {
         if (command === 'panel') return await access.issue(interaction);
-        const isMusic = musicCommands.some((c) => c.name === command);
+        const isMusic =
+          musicCommands.some((c) => c.name === command) ||
+          (interaction.isButton() && interaction.customId.startsWith('brth:music:'));
         if (isMusic || interaction.isButton() || ticketCommands.some((c) => c.name === command)) {
           await interaction.deferReply({ flags: MessageFlags.Ephemeral });
           return await (isMusic ? music : tickets).handle(interaction);

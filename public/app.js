@@ -135,8 +135,8 @@ function player(short = false) {
       ? 'Hazır'
       : paused
         ? 'Duraklatıldı'
-        : loading
-          ? 'Hazırlanıyor'
+        : m.phase || loading
+          ? esc(m.phase || 'Hazırlanıyor')
           : 'Şimdi çalıyor';
   const wave = Array.from(
     { length: 66 },
@@ -279,8 +279,9 @@ function musicPage() {
     <div class="grid"><div id="livePlayer">${player()}</div><form class="box" data-form="add">${head('Parça ekle')}
     <div class="stack">${select('voice', 'Ses kanalı', 'voice', '', S.music.voice || S.settings.music.voice)}
     ${field('query', 'Şarkı adı veya bağlantı', '', 'required maxlength="2500" placeholder="Şarkı ara veya bağlantı yapıştır"')}
-    <p>Şarkı adı, YouTube, SoundCloud veya Discord ses dosyası bağlantısı kullanabilirsin.</p>
-    <button class="primary">${icon('plus')}Sıraya ekle</button></div></form></div>
+    <p>Şarkı adı, YouTube videosu veya listesi, SoundCloud ya da Discord ses dosyası bağlantısı kullanabilirsin.</p>
+    <div class="row"><button class="primary">${icon('plus')}Sıraya ekle</button>
+    <button name="test" formnovalidate title="Seçili kanalda iki kısa nota çal">${icon('volume')}Ses testi</button></div></div></form></div>
     <div id="liveQueue">${queue()}</div></div>`
   );
 }
@@ -621,8 +622,11 @@ document.addEventListener('submit', (e) => {
         }
       } else await act('settings/' + page, data);
     } else if (kind === 'add') {
-      await act('music/add', data, true);
-      f.elements.query.value = '';
+      if (e.submitter?.name === 'test') await act('music/test', { voice: data.voice }, true);
+      else {
+        await act('music/add', data, true);
+        f.elements.query.value = '';
+      }
     } else if (kind === 'reply') {
       await act('tickets/reply', { ...data, id: $('dialog').dataset.id }, true);
       f.reset();

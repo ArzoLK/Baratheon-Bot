@@ -29,7 +29,7 @@ if (process.env.RENDER === 'true' || process.env.RENDER_SERVICE_ID || process.ar
     );
     if (install.status !== 0 || !verify()) {
       console.warn(
-        'yt-dlp yüklenemedi. YouTube kullanılamayabilir. Discord ses dosyaları kullanılabilir.',
+        'yt-dlp yüklenemedi. YouTube yedeği ve SoundCloud kullanılamayabilir.',
       );
     }
   }

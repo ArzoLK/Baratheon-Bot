@@ -2,9 +2,15 @@
   "name": "baratheon-discord",
   "version": "2.0.0",
   "private": true,
+  "overrides": {
+    "css-what": "8.1.0",
+    "minimatch": "3.1.5"
+  },
   "description": "Baratheon Discord botu ve Türkçe yönetim paneli",
   "main": "index.js",
-  "engines": { "node": ">=22.12.0" },
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
   "scripts": {
     "postinstall": "node install-media.js",
     "build": "node install-media.js && npm run check",
@@ -14,12 +20,14 @@
   },
   "dependencies": {
     "@discordjs/voice": "0.19.2",
+    "@distube/ytdl-core": "5.2.3",
     "discord.js": "14.28.1",
     "express": "^5.1.0",
     "express-rate-limit": "^8.2.1",
     "helmet": "^8.1.0",
     "opusscript": "^0.1.1",
     "pg": "^8.16.3",
+    "yt-search": "2.13.1",
     "zod": "^4.2.1"
   }
 }

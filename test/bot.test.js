@@ -79,7 +79,7 @@ function fake() {
 }
 test('Komutlar, düğmeler ve ses bağımlılıkları yüklenir', () => {
   const cmds = [...tc, ...mc].map((c) => c.toJSON());
-  assert.equal(new Set(cmds.map((c) => c.name)).size, 12);
+  assert.equal(new Set(cmds.map((c) => c.name)).size, 14);
   assert.equal(card(fake().s.tickets).components[0].toJSON().components.length, 3);
   assert.ok(require('@snazzah/davey'));
   const resource = voice.createAudioResource(new PassThrough(), {
@@ -221,6 +221,211 @@ function voiceMock() {
     },
   };
 }
+function musicInteraction(commandName = 'cal') {
+  const { s, guild, member } = fake();
+  const replies = [];
+  const interaction = {
+    guild,
+    member,
+    commandName,
+    channelId: support,
+    isButton: () => false,
+    options: {
+      getAttachment: () => null,
+      getInteger: () => null,
+      getString: (key) => (key === 'sarki' ? 'Carefree' : null),
+    },
+    editReply: async (msg) => {
+      replies.push(msg);
+    },
+  };
+  return { s, interaction, replies, guild, member };
+}
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+test('/cal duyuru kapalıyken bile bağlantı, oynatma ve hata yanıtlarını sırayla günceller', async (t) => {
+  const { s, interaction, replies, guild, member } = musicInteraction();
+  s.music.announce = false;
+  let fail;
+  const music = new Music(
+    s,
+    () => false,
+    () => {},
+    voiceMock(),
+    (_track, onError, _config, progress) => {
+      fail = onError;
+      progress('YouTube sesi yükleniyor');
+      return { stream: new PassThrough(), stop() {} };
+    },
+  );
+  t.after(() => music.stop());
+  await music.handle(interaction);
+  await turn();
+  assert.match(replies[0].content, /bağlanılıyor/);
+  assert.match(replies[1].content, /yükleniyor/);
+  assert.match(replies[2].content, /Şimdi çalıyor/);
+  assert.doesNotMatch(JSON.stringify(music.state()), /notify|input|resolvedUrl/);
+  assert.match(music.control(guild, 'add', { query: 'B' }, member), /Sıraya alındı/);
+  fail('Ses kaynağı kesildi.');
+  await turn();
+  assert.equal(replies.at(-1).content, 'Ses kaynağı kesildi.');
+  assert.equal(music.current.title, 'B');
+});
+test('Ses bağlantısı hazır olmazsa /cal hatayı bildirir ve bağlantıyı kapatır', async (t) => {
+  const { s, interaction, replies } = musicInteraction();
+  const api = voiceMock();
+  api.entersState = async (conn) => {
+    conn.state.status = 'connecting';
+    throw new Error('timeout');
+  };
+  const m = new Music(
+    s,
+    () => false,
+    () => {},
+    api,
+  );
+  t.after(() => m.stop());
+  await m.handle(interaction);
+  await turn();
+  assert.match(replies.at(-1).content, /Ses bağlantısı kurulamadı/);
+  assert.equal(m.conn, null);
+});
+test('Oynatıcı hazır görünse bile ses paketi çıkmıyorsa başarı mesajı vermez', async (t) => {
+  const { s, interaction, replies } = musicInteraction('sestest');
+  const api = voiceMock();
+  const conn = api.joinVoiceChannel();
+  conn.state.networking = { state: { connectionData: { packetsPlayed: 4 } } };
+  api.joinVoiceChannel = () => conn;
+  const m = new Music(
+    s,
+    () => false,
+    () => {},
+    api,
+  );
+  t.after(() => m.stop());
+  await m.handle(interaction);
+  await turn();
+  m.player.emit('idle', { resource: m.resource });
+  await turn();
+  assert.match(replies.at(-1).content, /ses paketi gönderilemedi/);
+  assert.ok(replies.every((r) => !r.content.includes('çalınıyor')));
+  assert.equal(m.conn, null);
+});
+test('Sunucuda susturma ve sıfır ses durumunda yanıltıcı çalma mesajı gönderilmez', () => {
+  const { s, guild, member } = fake();
+  const m = new Music(
+    s,
+    () => false,
+    () => {},
+    voiceMock(),
+  );
+  guild.members.me.voice = { serverMute: true };
+  assert.throws(() => m.control(guild, 'add', { query: 'A' }, member), /susturulmuş/);
+  guild.members.me.voice.serverMute = false;
+  m.setVolume(0);
+  assert.throws(() => m.control(guild, 'test', {}, member), /%0/);
+  assert.equal(m.conn, undefined);
+});
+test('/ara düğmeleri ve parça düğmeleri ses kanalı, DJ rolü ve parça kimliğini denetler', async (t) => {
+  const { s, interaction, replies, guild, member } = musicInteraction('ara');
+  const { video } = require('../lib/rhythm');
+  const item = video('sMcWOaJFuw0', 'Carefree');
+  const m = new Music(
+    s,
+    () => false,
+    () => {},
+    voiceMock(),
+    () => ({ stream: new PassThrough(), stop() {} }),
+    { search: async () => [item], getPlaylist: async () => [item, item, item] },
+  );
+  t.after(() => m.stop());
+  await m.handle(interaction);
+  const id = replies[0].components[0].toJSON().components[0].custom_id;
+  const button = (customId) =>
+    m.handle({
+      ...interaction,
+      commandName: undefined,
+      options: undefined,
+      customId,
+      isButton: () => true,
+    });
+  await button(id);
+  await turn();
+  assert.equal(m.current.input, item.input);
+  const skip = 'brth:music:skip:' + m.runId;
+  s.music.dj = role;
+  await assert.rejects(button(skip), /DJ/);
+  s.music.dj = '';
+  s.music.maxQueue = 2;
+  await m.control(guild, 'add', {
+    query: 'https://www.youtube.com/playlist?list=PL1234567890',
+    voice: room,
+  });
+  assert.equal(m.queue.length, 1);
+  await button(skip);
+  await assert.rejects(button(skip), /eski/);
+  member.voice.channel = null;
+  await assert.rejects(button(id), /ses kanalında/);
+});
+test(
+  '/sestest dış kaynak olmadan gerçek oynatıcıdan sesli Opus paketleri çıkarır',
+  { timeout: 9000 },
+  async (t) => {
+    const { s, interaction, replies } = musicInteraction('sestest');
+    const Opus = require('opusscript');
+    const codec = new Opus(48000, 2, Opus.Application.AUDIO);
+    let heard = 0;
+    const stats = { packetsPlayed: 0 };
+    const conn = Object.assign(new EventEmitter(), {
+      state: { status: 'ready', networking: { state: { connectionData: stats } } },
+      subscribe(player) {
+        this.sub = player.subscribe(this);
+        return this.sub;
+      },
+      onSubscriptionRemoved() {},
+      setSpeaking() {},
+      prepareAudioPacket(packet) {
+        this.packet = packet;
+        return packet;
+      },
+      dispatchAudio() {
+        if (!this.packet) return false;
+        const bytes = codec.decode(this.packet);
+        this.packet = null;
+        stats.packetsPlayed++;
+        for (let n = 0; n < bytes.length; n += 2) {
+          if (Math.abs(bytes.readInt16LE(n)) > 100) {
+            heard++;
+            break;
+          }
+        }
+        return true;
+      },
+      destroy() {
+        this.state.status = 'destroyed';
+        this.sub?.unsubscribe();
+      },
+    });
+    const m = new Music(
+      s,
+      () => false,
+      () => {},
+      { ...voice, joinVoiceChannel: () => conn },
+      () => assert.fail('external source'),
+    );
+    t.after(() => {
+      m.stop();
+      codec.delete();
+    });
+    const done = once(m.player, 'idle');
+    await m.handle(interaction);
+    await done;
+    await turn();
+    assert.ok(stats.packetsPlayed >= 100);
+    assert.ok(heard > 70);
+    assert.match(replies.at(-1).content, /Ses testi bitti/);
+    assert.equal(m.current, null);
+  },
+);
 test('Başarısız kaynaktan sonra gelen gecikmiş hata ve bitiş olayları sonraki parçayı atlamaz', async () => {
   const { s, guild, member } = fake();
   const failures = [];

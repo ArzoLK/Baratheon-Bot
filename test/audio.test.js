@@ -1,7 +1,8 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { PassThrough } = require('node:stream');
+const { PassThrough, Readable } = require('node:stream');
+const { YoutubePlugin } = require('../lib/rhythm');
 const { EventEmitter } = require('node:events');
 const { source, createDecoder, chooseTrack, categorize } = require('../lib/audio');
 const settings = { youtube: true, soundcloud: true, attachments: true };
@@ -12,7 +13,7 @@ const entry = {
   duration: 205,
 };
 const query = 'Kevin MacLeod Carefree';
-function suite({ partial = false, stall = false } = {}) {
+function suite({ partial = false, stall = false, youtube = null } = {}) {
   const calls = [];
   function spawn(_program, args) {
     const child = Object.assign(new EventEmitter(), {
@@ -52,6 +53,7 @@ function suite({ partial = false, stall = false } = {}) {
     return child;
   }
   const decode = createDecoder({
+    youtube,
     spawn,
     timeout: stall ? 60 : 3000,
     fetch: async (url) => {
@@ -71,6 +73,69 @@ async function play(input, options, config = settings) {
   audio.stop();
   return { result, errors, calls, track };
 }
+test('Rhythm araması ilk videonun yalnızca ses akışını açar, bağlantıda arama yapmaz', async () => {
+  const searches = [],
+    lookups = [],
+    downloads = [];
+  const youtube = new YoutubePlugin(
+    {
+      async getInfo(url) {
+        lookups.push(url);
+        return { videoDetails: { title: 'Carefree', lengthSeconds: '205' } };
+      },
+      download(info, options) {
+        downloads.push(options);
+        return Readable.from([Buffer.from('direct-audio')]);
+      },
+    },
+    async (opts) => {
+      searches.push(opts);
+      return { videos: [{ videoId: 'invalid' }, { videoId: 'sMcWOaJFuw0', title: 'Carefree' }] };
+    },
+  );
+  for (const q of [query, 'https://youtu.be/sMcWOaJFuw0']) {
+    const out = await play(q, { youtube });
+    assert.equal(out.result, 'direct-audio');
+    assert.equal(out.track.playingTitle, 'Carefree');
+    assert.equal(out.track.duration, 205);
+    assert.deepEqual(out.calls, []);
+    assert.deepEqual(out.errors, []);
+  }
+  assert.deepEqual(searches, [{ query, pages: 1 }]);
+  assert.deepEqual(lookups, Array(2).fill('https://www.youtube.com/watch?v=sMcWOaJFuw0'));
+  assert.equal(downloads.length, 2);
+  assert.deepEqual(downloads[0].filter, { hasAudio: true, hasVideo: false });
+  assert.equal(downloads[0].signal.aborted, true);
+});
+test('Yanıtsız arama kuyruğu kilitlemez ve yedek kaynak devreye girer', async () => {
+  const youtube = new YoutubePlugin({}, () => new Promise(() => {}));
+  const out = await play(query, { youtube, stall: true });
+  assert.equal(out.result, 'soundcloud-audio');
+  assert.deepEqual(out.errors, []);
+});
+test('YouTube listeleri alan adı, liste kimliği ve parça sınırıyla doğrulanır', async () => {
+  const url = 'https://www.youtube.com/playlist?list=PL1234567890';
+  const item = source(url + '&si=1', settings);
+  assert.equal(item.input, url);
+  assert.throws(() => source(url, { ...settings, youtube: false }));
+  assert.throws(() => source(url + '%2Fabc', settings));
+  assert.throws(() => source(url.replace('youtube.com', 'youtube.com.example.org'), settings));
+  const plugin = new YoutubePlugin({
+    async getPlaylist(input, opts) {
+      assert.equal(input, url);
+      assert.equal(opts.limit, 1);
+      return {
+        videos: [
+          { id: 'sMcWOaJFuw0', title: 'Carefree' },
+          { id: 'abcdefghijk', title: 'B' },
+        ],
+      };
+    },
+  });
+  const result = await plugin.getPlaylist(item.input, 1, AbortSignal.timeout(2000));
+  assert.equal(result.length, 1);
+  assert.equal(result[0].input, 'https://www.youtube.com/watch?v=sMcWOaJFuw0');
+});
 test('Ad aramasında 403 alınırsa yalnızca bir kez SoundCloud kaydına geçilir', async () => {
   const out = await play(query);
   assert.equal(out.result, 'soundcloud-audio');
