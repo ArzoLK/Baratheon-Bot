@@ -146,7 +146,7 @@ function player(short = false) {
   return `<section class="box player">${head('Müzik çalar', short ? go('music', 'Müziği yönet') : `<span class="badge amber">${icon('voice')} ${esc(nameOf('voice', m.voice))}</span>`)}
   <div class="body"><div class="album">${artwork()}<div class="grow"><span class="eyebrow">${status}</span>
   <h2 class="ellipsis" title="${esc(t?.title)}">${esc(t?.title || 'Sıra boş')}</h2>
-  <p class="ellipsis">${t ? esc(t.by) + ' ekledi' + (short ? ' · ' + esc(nameOf('voice', m.voice)) : '') : 'Çalmak için bir şarkı ekle.'}</p></div></div>
+  <p class="ellipsis">${t ? (t.kind === 'soundcloud' ? 'SoundCloud · ' : '') + esc(t.by) + ' ekledi' + (short ? ' · ' + esc(nameOf('voice', m.voice)) : '') : 'Çalmak için bir şarkı ekle.'}</p></div></div>
   ${m.error ? `<div class="callout">${esc(m.error)}</div>` : ''}
   <div class="row"><div class="wave ${!t || paused ? 'paused' : ''}">${wave}</div><small>${secs(m.seconds)}</small></div>
   <div class="controls"><div class="row">${btn('m-shuffle', 'Karıştır', 'shuffle')}
@@ -259,7 +259,8 @@ function musicPage() {
       toggles({
         enabled: 'Müzik sistemi',
         everyoneAdd: 'Herkes parça ekleyebilsin',
-        youtube: 'YouTube ve isimle arama',
+        youtube: 'YouTube',
+        soundcloud: 'SoundCloud ve yedek arama',
         attachments: 'Discord ses dosyaları',
         announce: 'Çalan parçayı duyur',
       }) +
@@ -278,7 +279,7 @@ function musicPage() {
     <div class="grid"><div id="livePlayer">${player()}</div><form class="box" data-form="add">${head('Parça ekle')}
     <div class="stack">${select('voice', 'Ses kanalı', 'voice', '', S.music.voice || S.settings.music.voice)}
     ${field('query', 'Şarkı adı veya bağlantı', '', 'required maxlength="2500" placeholder="Şarkı ara veya bağlantı yapıştır"')}
-    <p>YouTube videosu veya Discord ses dosyası bağlantısı kullanabilirsin.</p>
+    <p>Şarkı adı, YouTube, SoundCloud veya Discord ses dosyası bağlantısı kullanabilirsin.</p>
     <button class="primary">${icon('plus')}Sıraya ekle</button></div></form></div>
     <div id="liveQueue">${queue()}</div></div>`
   );

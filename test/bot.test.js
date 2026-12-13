@@ -105,7 +105,8 @@ test('Kaynaklar sabit alan adlarıyla sınırlıdır', () => {
     'https://cdn.discordapp.com/file.mp3',
   ])
     assert.throws(() => source(q, c));
-  assert.throws(() => source('deneme', { ...c, youtube: false }));
+  assert.equal(source('deneme', { ...c, youtube: false }).input, 'scsearch1:deneme');
+  assert.throws(() => source('deneme', { ...c, youtube: false, soundcloud: false }));
 });
 test('Sunucu dışı kanal, @everyone, bilinmeyen anahtar ve hatalı sınır reddedilir', () => {
   const { guild, s } = fake();
@@ -177,9 +178,8 @@ test('Döküm hatasında veya herkese açık kayıtta ticket silinmez', async ()
   assert.ok(file.attachment.length);
   assert.equal(items.at(-1), 'deleted');
 });
-test('Müzik sırası, ses, DJ, tekrar, geçiş ve kapanış', async () => {
-  const { s, guild, member } = fake();
-  const api = {
+function voiceMock() {
+  return {
     ...voice,
     entersState: async () => {},
     joinVoiceChannel() {
@@ -220,6 +220,38 @@ test('Müzik sırası, ses, DJ, tekrar, geçiş ve kapanış', async () => {
       };
     },
   };
+}
+test('Başarısız kaynaktan sonra gelen gecikmiş hata ve bitiş olayları sonraki parçayı atlamaz', async () => {
+  const { s, guild, member } = fake();
+  const failures = [];
+  const music = new Music(
+    s,
+    () => false,
+    () => {},
+    voiceMock(),
+    (_track, fail) => {
+      failures.push(fail);
+      return { stop() {}, stream: new PassThrough() };
+    },
+  );
+  for (const query of ['A', 'B', 'C']) music.control(guild, 'add', { query }, member);
+  await new Promise((resolve) => setImmediate(resolve));
+  const old = music.resource;
+  failures[0]('İlk parça açılamadı');
+  await new Promise((resolve) => setImmediate(resolve));
+  failures[0]('Gecikmiş hata');
+  music.player.emit('error', { resource: old });
+  music.player.emit('idle', { resource: old });
+  assert.equal(music.state().current.title, 'B');
+  assert.deepEqual(
+    music.state().queue.map((t) => t.title),
+    ['C'],
+  );
+  music.stop();
+});
+test('Müzik sırası, ses, DJ, tekrar, geçiş ve kapanış', async () => {
+  const { s, guild, member } = fake();
+  const api = voiceMock();
   const m = new Music(
     s,
     () => false,

@@ -10,7 +10,8 @@ if (process.env.RENDER === 'true' || process.env.RENDER_SERVICE_ID || process.ar
   const verify = () =>
     fs.existsSync(path.join(dest, 'yt_dlp')) &&
     spawnSync('python3', ['-m', 'yt_dlp', '--version'], options).status === 0;
-  if (!verify()) {
+  // Render önbelleğindeki eski sürüm yeni YouTube değişikliklerini desteklemeyebilir.
+  if (process.env.npm_lifecycle_event === 'postinstall' || !verify()) {
     const install = spawnSync(
       'python3',
       [
