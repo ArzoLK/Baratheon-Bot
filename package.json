@@ -1,12 +1,25 @@
 {
-  "name": "brth-sayac-bot",
-  "version": "1.0.0",
+  "name": "baratheon-discord",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Baratheon Discord botu ve Türkçe yönetim paneli",
   "main": "index.js",
+  "engines": { "node": ">=22.12.0" },
   "scripts": {
-    "start": "node index.js"
+    "postinstall": "node install-media.js",
+    "build": "node install-media.js && npm run check",
+    "start": "node index.js",
+    "test": "node --test test/*.test.js",
+    "check": "node --check index.js && node --check public/app.js && npm test"
   },
   "dependencies": {
-    "discord.js": "^14.16.3",
-    "express": "^4.19.2"
+    "@discordjs/voice": "0.19.2",
+    "discord.js": "14.28.1",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.2.1",
+    "helmet": "^8.1.0",
+    "opusscript": "^0.1.1",
+    "pg": "^8.16.3",
+    "zod": "^4.2.1"
   }
 }

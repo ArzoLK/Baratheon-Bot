@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111215">
+  <title>Baratheon · Yönetim paneli</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div id="auth" hidden>
+    <form id="login" class="box">
+      <div class="brand"></div>
+      <h1>Yönetim paneli</h1>
+      <p>Sunucu veya bot sahibi olarak Discord’da <strong>/panel</strong> yaz. Yalnızca sana gösterilen kodu 5 dakika içinde gir.</p>
+      <label>Giriş kodu veya panel parolası<input type="password" name="password" autocomplete="one-time-code" required></label>
+      <button class="primary">Giriş yap</button>
+      <p id="loginError" role="alert"></p>
+    </form>
+  </div>
+  <div id="shell" hidden>
+    <aside>
+      <div class="brand"></div>
+      <div id="server"></div>
+      <nav></nav>
+      <div class="asideFoot" id="foot"></div>
+    </aside>
+    <div id="workspace">
+      <header><div id="crumb"></div><div class="row" id="tools"></div></header>
+      <main></main>
+    </div>
+  </div>
+  <div id="notice" role="status" hidden></div>
+  <dialog></dialog>
+  <noscript>Paneli kullanmak için tarayıcında JavaScript’i aç.</noscript>
+</body></html>

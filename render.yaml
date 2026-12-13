@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: baratheon-bot
+    runtime: node
+    plan: free
+    buildCommand: bash render-build.sh
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: TOKEN
+        sync: false
+      - key: GUILD_ID
+        sync: false
