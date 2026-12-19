@@ -694,13 +694,20 @@ async function main() {
       ),
     new SlashCommandBuilder()
       .setName('siege')
-      .setDescription('Siege ekibine seçtiğin ses kanalını DM ile gönderir.')
+      .setDescription('Siege ekibine mesajını ve seçtiğin ses kanalını DM ile gönderir.')
       .addChannelOption((o) =>
         o
           .setName('kanal')
           .setDescription('Ekibin toplanacağı ses kanalı')
           .addChannelTypes(ChannelType.GuildVoice)
           .setRequired(true),
+      )
+      .addStringOption((o) =>
+        o
+          .setName('mesaj')
+          .setDescription('DM ile gönderilecek metin. Boş bırakırsan hazır Siege çağrısı gönderilir.')
+          .setMaxLength(2000)
+          .setRequired(false),
       ),
     new SlashCommandBuilder()
       .setName('toplanti-planla')
@@ -825,7 +832,9 @@ async function main() {
 
   async function siegeCommand(i) {
     const voice = i.options.getChannel('kanal', true);
+    const customMessage = i.options.getString('mesaj')?.trim();
     const reply = (content) => i.reply({ content, flags: MessageFlags.Ephemeral });
+    if (customMessage?.length > 2000) return reply('Mesaj en fazla 2000 karakter olabilir.');
     if (voice.type !== ChannelType.GuildVoice || voice.guildId !== i.guild.id)
       return reply('Bu sunucudan bir ses kanalı seç.');
     if (SIEGE_ROLE_ID === i.guild.id || !i.guild.roles.cache.has(SIEGE_ROLE_ID))
@@ -850,11 +859,12 @@ async function main() {
         .setLabel('Ses kanalını aç')
         .setStyle(ButtonStyle.Link)
         .setURL(`https://discord.com/channels/${i.guild.id}/${voice.id}`);
+      const defaultMessage =
+        '⚔️ **Siege var, ekip!**\n' +
+        `Hemen **${escapeMarkdown(voice.name)}** ses kanalına girin, birlikte çıkıyoruz!\n` +
+        `-# ${escapeMarkdown(i.guild.name)}`;
       const message = {
-        content:
-          '⚔️ **Siege var, ekip!**\n' +
-          `Hemen **${escapeMarkdown(voice.name)}** ses kanalına girin, birlikte çıkıyoruz!\n` +
-          `-# ${escapeMarkdown(i.guild.name)}`,
+        content: customMessage || defaultMessage,
         components: [new ActionRowBuilder().addComponents(button)],
         allowedMentions: { parse: [] },
       };
