@@ -2,6 +2,10 @@ const {
   Client,
   Events,
   GatewayIntentBits,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  escapeMarkdown,
   EmbedBuilder,
   SlashCommandBuilder,
   REST,
@@ -689,6 +693,16 @@ async function main() {
         o.setName('kanal').setDescription('Kanal veya profil adi').setRequired(false),
       ),
     new SlashCommandBuilder()
+      .setName('siege')
+      .setDescription('Siege ekibine seçtiğin ses kanalını DM ile gönderir.')
+      .addChannelOption((o) =>
+        o
+          .setName('kanal')
+          .setDescription('Ekibin toplanacağı ses kanalı')
+          .addChannelTypes(ChannelType.GuildVoice)
+          .setRequired(true),
+      ),
+    new SlashCommandBuilder()
       .setName('toplanti-planla')
       .setDescription('Canlı toplantı yoklaması planlar.')
       .addStringOption((o) =>
@@ -787,6 +801,84 @@ async function main() {
     await saveDB();
     scheduleFeeds(true);
     if (settings.general.ranksEnabled) await syncSavedMemberRanks(guild);
+  }
+
+  // SIEGE ÇAĞRISI
+  // Bu rolü Siege DM'lerini almak isteyen üyelere verin.
+  const SIEGE_ROLE_ID = '1459160949675266216';
+  let siegeBusy = false;
+  let siegeReadyAt = 0;
+
+  async function siegeRecipients(guild) {
+    // Önbellekte bulunmayan çevrimdışı üyeleri de al. Liste tamamlanmadan DM gönderme.
+    const recipients = [];
+    let after = '0';
+    while (true) {
+      const page = await guild.members.list({ after, limit: 1000 });
+      for (const member of page.values()) {
+        if (!member.user.bot && member.roles.cache.has(SIEGE_ROLE_ID)) recipients.push(member);
+      }
+      if (page.size < 1000) return recipients;
+      after = page.lastKey();
+    }
+  }
+
+  async function siegeCommand(i) {
+    const voice = i.options.getChannel('kanal', true);
+    const reply = (content) => i.reply({ content, flags: MessageFlags.Ephemeral });
+    if (voice.type !== ChannelType.GuildVoice || voice.guildId !== i.guild.id)
+      return reply('Bu sunucudan bir ses kanalı seç.');
+    if (SIEGE_ROLE_ID === i.guild.id || !i.guild.roles.cache.has(SIEGE_ROLE_ID))
+      return reply('Siege rolü bulunamadı. Rol kimliğini kontrol et.');
+    if (siegeBusy) return reply('Bir Siege çağrısı zaten gönderiliyor.');
+    const remaining = Math.ceil((siegeReadyAt - Date.now()) / 1000);
+    if (remaining > 0) return reply(`Yeni bir çağrı için ${remaining} saniye bekle.`);
+
+    siegeBusy = true;
+    try {
+      await i.deferReply({ flags: MessageFlags.Ephemeral });
+      let members;
+      try {
+        members = await siegeRecipients(i.guild);
+      } catch (err) {
+        console.error('Siege üye listesi alınamadı', err.code || err.name);
+        return i.editReply('Üye listesi alınamadı. Hiç DM gönderilmedi. Server Members Intent ayarını kontrol et.');
+      }
+      if (!members.length) return i.editReply('Siege rolünde DM gönderilecek üye yok.');
+
+      const button = new ButtonBuilder()
+        .setLabel('Ses kanalını aç')
+        .setStyle(ButtonStyle.Link)
+        .setURL(`https://discord.com/channels/${i.guild.id}/${voice.id}`);
+      const message = {
+        content:
+          '⚔️ **Siege var, ekip!**\n' +
+          `Hemen **${escapeMarkdown(voice.name)}** ses kanalına girin, birlikte çıkıyoruz!\n` +
+          `-# ${escapeMarkdown(i.guild.name)}`,
+        components: [new ActionRowBuilder().addComponents(button)],
+        allowedMentions: { parse: [] },
+      };
+
+      await i.editReply(`<#${voice.id}> için ${members.length} üyeye Siege çağrısı gönderiliyor…`);
+      let sent = 0;
+      let failed = 0;
+      for (const member of members) {
+        try {
+          await member.send(message);
+          sent++;
+        } catch (err) {
+          failed++;
+          if (err.code !== 50007) console.warn('Siege DM gönderilemedi', err.code || err.name);
+        }
+      }
+
+      siegeReadyAt = Date.now() + 60_000;
+      const summary = `${sent} DM gönderildi, ${failed} DM gönderilemedi.`;
+      activity('siege', `Siege · ${voice.name} · ${summary}`);
+      return i.editReply(`⚔️ <#${voice.id}> için Siege çağrısı tamamlandı. ${summary}`);
+    } finally {
+      siegeBusy = false;
+    }
   }
 
   // TOPLANTI YOKLAMA SISTEMI
@@ -1319,7 +1411,7 @@ async function main() {
         return await meetingCommand(interaction);
 
       if (
-        ['tik-ver', 'tik-sil', 'terfi', 'tik-gecmisi', 'bildirim-gonder'].includes(command) &&
+        ['tik-ver', 'tik-sil', 'terfi', 'tik-gecmisi', 'bildirim-gonder', 'siege'].includes(command) &&
         !isStaff(interaction.member)
       ) {
         return await interaction.reply({
@@ -1327,6 +1419,8 @@ async function main() {
           flags: MessageFlags.Ephemeral,
         });
       }
+
+      if (command === 'siege') return await siegeCommand(interaction);
 
       // MANUEL BİLDİRİM
       if (command === 'bildirim-gonder') {
